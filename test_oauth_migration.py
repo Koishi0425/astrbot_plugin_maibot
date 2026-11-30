@@ -305,25 +305,33 @@ class OAuthMigrationTests(unittest.IsolatedAsyncioTestCase):
             "GET", "/player/records", subject=self.subject
         )
 
-    async def test_plate_api_keeps_only_version_in_body(self):
-        self.api._requestmai = AsyncMock(return_value={"verlist": []})
-        await self.api.query_user_plate(username="test-user", version=["maimai"])
-        self.api._requestmai.assert_awaited_once_with(
-            "POST",
-            "/player/plate",
-            subject="username:test-user",
-            json={"version": ["maimai"]},
+    async def test_plate_and_song_filters_preserve_identity_and_record_models(self):
+        record = dict(song_id=11167, level_index=3, level_label="Master", type="DX",
+                      level="14", title="BIRTH", achievements=100.2)
+        self.api._requestmai = AsyncMock(return_value=dict(self.user, records=[record]))
+        records = await self.api.query_user_plate(username="test-user", version=["maimai", "maimai PLUS"])
+        self.assertEqual(records[0].song_id, 11167)
+        self.assertEqual(records[0].table_level, [])
+        self.api._requestmai.assert_awaited_with(
+            "GET", "/player/records", subject="username:test-user",
+            params={"version": "maimai,maimai PLUS"},
+        )
+        found = await self.api.query_user_record(qqid="123456789", music_id=[11661, 11167])
+        self.assertEqual([r.song_id for r in found], [11167])
+        self.api._requestmai.assert_awaited_with(
+            "GET", "/player/records", subject=self.subject,
+            params={"song_id": "11167,11661"},
         )
 
-    async def test_song_api_keeps_only_music_ids_in_body(self):
-        self.api._requestmai = AsyncMock(return_value={"11167": [], "11661": []})
-        await self.api.query_user_record(qqid="123456789", music_id=[11167, 11661])
-        self.api._requestmai.assert_awaited_once_with(
-            "POST",
-            "/player/record",
-            subject=self.subject,
-            json={"music_id": [11167, 11661]},
-        )
+    async def test_empty_selections_do_not_fetch_all_records(self):
+        from astrbot_plugin_maibot.libraries.maimaidx_error import MusicNotPlayError
+        self.api._requestmai = AsyncMock(return_value=self.user)
+        self.assertEqual(await self.api.query_user_plate(username="test-user", version=[]), [])
+        with self.assertRaises(MusicNotPlayError):
+            await self.api.query_user_record(username="test-user", music_id=[])
+        self.api._requestmai.assert_not_awaited()
+        with self.assertRaises(MusicNotPlayError):
+            await self.api.query_user_record(username="test-user", music_id=11167)
 
     async def test_public_b50_still_works_without_oauth(self):
         self.api._requestmai = AsyncMock(

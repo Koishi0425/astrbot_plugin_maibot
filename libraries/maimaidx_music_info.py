@@ -3,10 +3,10 @@ from .. import (
     all_version_names,
     current_dx_version_names,
     get_botname,
-    plate_versiondir,
     themepicdir,
 )
 from .maimai_best_50 import *
+from .image import plate_picture
 from .maimaidx_oauth import OAuthError
 from .maimaidx_resource import format_missing_resource_error
 from .maimaidx_music import Music, mai
@@ -408,10 +408,17 @@ async def _draw_rating_table_legacy(qqid: int = None, rating: str = None, isfc: 
     return msg
 
 
-async def draw_rating_table(qqid: int = None, rating: str = None, isfc: bool = False, username: Optional[str] = None) -> Union[MessageSegment, str]:
+async def draw_rating_table(qqid: int = None, rating: str = None, isfc: bool = False, username: Optional[str] = None, *, goal: str = "") -> Union[MessageSegment, str]:
     """Draw rating table progress with the PRiSM PLUS table layout."""
     try:
-        obj = await maiApi.query_user_plate(qqid=qqid, username=username, version=all_version_names)
+        goal = goal.replace("+", "p")
+        goal = {"fdx": "fsd", "fdxp": "fsdp"}.get(goal, goal or ("fc" if isfc else ""))
+        ranks = combo_rank if goal in combo_rank else sync_rank if goal in sync_rank else []
+        filters = {}
+        if ranks:
+            filters["fc" if goal in combo_rank else "fs"] = ",".join(ranks[ranks.index(goal):])
+        profile = await maiApi.query_user_records(qqid=qqid, username=username, level=rating, **filters)
+        obj = profile.records or []
         statistics = {
             'clear': 0,
             'sync':  0,
@@ -432,14 +439,16 @@ async def draw_rating_table(qqid: int = None, rating: str = None, isfc: bool = F
         }
         fromid = {}
         sp = score_Rank[-6:]
+        clear_threshold = achievementList[-6:][sp.index(goal)] if goal in sp else 100
         for _d in obj:
             if _d.level != rating:
                 continue
             song_id = str(_d.song_id)
+            sync = {"fdx": "fsd", "fdxp": "fsdp"}.get(_d.fs, _d.fs)
             fromid.setdefault(song_id, {})[str(_d.level_index)] = {
                 'achievements': _d.achievements,
                 'fc': _d.fc,
-                'level': _d.level,
+                'fs': sync,
             }
             rate = computeRa(_d.ds, _d.achievements, onlyrate=True).lower()
             if _d.achievements >= 80:
@@ -447,14 +456,14 @@ async def draw_rating_table(qqid: int = None, rating: str = None, isfc: bool = F
             if rate in sp:
                 for _r in sp[:sp.index(rate) + 1]:
                     statistics[_r] += 1
-            if _d.fc:
+            if _d.fc in combo_rank:
                 for _f in combo_rank[:combo_rank.index(_d.fc) + 1]:
                     statistics[_f] += 1
             if _d.fs:
-                if _d.fs == 'sync':
+                if sync == 'sync':
                     statistics['sync'] += 1
-                elif _d.fs in sync_rank:
-                    for _s in sync_rank[:sync_rank.index(_d.fs) + 1]:
+                elif sync in sync_rank:
+                    for _s in sync_rank[:sync_rank.index(sync) + 1]:
                         statistics[_s] += 1
 
         achievements_fc_list: List[Union[float, int]] = []
@@ -471,7 +480,7 @@ async def draw_rating_table(qqid: int = None, rating: str = None, isfc: bool = F
         im.alpha_composite(Image.open(maimaidir / 'complete.png'), (251, 190))
         sy.draw(495, 160, 70, 'Level.', title_color, 'ld', 8, (255, 255, 255, 255))
         sy.draw(750, 160, 100, rating, title_color, 'ld', 8, (255, 255, 255, 255))
-        tb.draw(394, 238, 30, f"{statistics['clear']}/{lvnum}", text_color, 'mm', 5, (255, 255, 255, 255))
+        tb.draw(394, 238, 30, f"{statistics[goal or 'clear']}/{lvnum}", text_color, 'mm', 5, (255, 255, 255, 255))
 
         statistics_keys = ['s', 'sp', 'ss', 'ssp', 'sss', 'sssp', 'sync', 'fc', 'fcp', 'ap', 'app', 'fs', 'fsp', 'fsd', 'fsdp']
         for n, key in enumerate(statistics_keys):
@@ -494,27 +503,34 @@ async def draw_rating_table(qqid: int = None, rating: str = None, isfc: bool = F
                 record = fromid.get(music.id, {}).get(str(music.lv))
                 if not record:
                     continue
-                if not isfc:
+                if not ranks:
                     score = record['achievements']
                     achievements_fc_list.append(score)
                     rate = computeRa(music.ds, score, onlyrate=True)
                     rank = Image.open(themepicdir / f'UI_TTR_Rank_{rate}.png').resize((78, 35))
-                    im.alpha_composite(complete_bg if score >= 100 else unfinished_bg, (x + 1, y + 1))
+                    im.alpha_composite(complete_bg if score >= clear_threshold else unfinished_bg, (x + 1, y + 1))
                     im.alpha_composite(rank, (x, y + 20))
                     continue
-                if record['fc']:
-                    achievements_fc_list.append(combo_rank.index(record['fc']))
-                    fc = Image.open(maimaidir / f"UI_MSS_MBase_Icon_{fcl[record['fc']]}.png").resize((50, 50))
+                status = record['fc'] if goal in combo_rank else record['fs']
+                if status in ranks and ranks.index(status) >= ranks.index(goal):
+                    achievements_fc_list.append(ranks.index(status))
+                    icon = (fcl if goal in combo_rank else fsl)[status]
+                    badge = Image.open(maimaidir / f"UI_MSS_MBase_Icon_{icon}.png").resize((50, 50))
                     im.alpha_composite(complete_bg, (x + 1, y + 1))
-                    im.alpha_composite(fc, (x + 15, y + 13))
+                    im.alpha_composite(badge, (x + 15, y + 13))
             if songs:
                 current_y += ((len(songs) - 1) // 14 + 1) * 85 + 30
 
-        if len(achievements_fc_list) == lvnum:
-            r = calc_achievements_fc(achievements_fc_list, lvnum, isfc)
-            if r != -1:
-                pic = fcl[combo_rank[r]] if isfc else score_Rank_l[score_Rank[-6:][r]]
-                im.alpha_composite(Image.open(maimaidir / f'UI_MSS_Allclear_Icon_{pic}.png'), (40, 40))
+        if lvnum and len(achievements_fc_list) == lvnum:
+            r = calc_achievements_fc(achievements_fc_list, lvnum, bool(ranks))
+            if r >= 0 and (goal not in sp or r >= sp.index(goal)):
+                pic = (fcl | fsl)[ranks[r]] if ranks else score_Rank_l[sp[r]]
+                badge_path = maimaidir / f'UI_MSS_Allclear_Icon_{pic}.png'
+                if badge_path.is_file():
+                    im.alpha_composite(Image.open(badge_path), (40, 40))
+                elif goal in sync_rank:
+                    badge = Image.open(maimaidir / f'UI_MSS_MBase_Icon_{pic}.png')
+                    im.alpha_composite(badge.resize((150, 150)), (40, 40))
 
         msg = MessageSegment.image(image_to_base64(im))
     except (
@@ -602,8 +618,7 @@ async def draw_plate_table(qqid: int = None, version: str = None, plan: str = No
 
         progress_bg = 'plate_progress_wu.png' if version in ['霸', '舞'] else 'plate_progress.png'
         im.alpha_composite(Image.open(maimaidir / progress_bg), (175, 20))
-        plate_name = f'{version}{"極" if plan == "极" else plan}.png'
-        plate_path = plate_versiondir / plate_name
+        plate_path = plate_picture(f'{version}{"極" if plan == "极" else plan}')
         im.alpha_composite(
             Image.open(plate_path).resize((1000, 161)),
             (200, 45)

@@ -5,7 +5,7 @@ from typing import Tuple, Union
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
-from .. import SHANGGUMONO, Path, coverdir
+from .. import SHANGGUMONO, Path, coverdir, maimaidir, plate_versiondir
 
 
 class DrawText:
@@ -161,6 +161,24 @@ def rounded_corners(
     new_im.putalpha(mask)
 
     return new_im
+
+
+def plate_picture(name: str) -> Path:
+    """Resolve a player plate across the Chinese asset name variants.
+
+    Args:
+        name: Display name from the prober or a plate command.
+
+    Returns:
+        Existing artwork or the default nameplate.
+    """
+    if name and all(char not in name for char in ("/", chr(92), ":")):
+        traditional = name.replace("镜", "鏡").replace("极", "極")
+        for candidate in (name, traditional, traditional.replace("鏡", "镜")):
+            path = plate_versiondir / f"{candidate}.png"
+            if path.is_file():
+                return path
+    return maimaidir / "UI_Plate_550101.png"
 
 
 def music_picture(music_id: Union[int, str]) -> Path:

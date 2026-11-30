@@ -186,6 +186,7 @@ class RiseScore(BaseModel):
     ra: int
     rate: str
     achievements: float
+    gain: int
     oldra: Optional[int] = 0
     oldrate: Optional[str] = 'D'
     oldachievements: Optional[float] = 0

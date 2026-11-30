@@ -416,6 +416,18 @@ class MaiMusic:
         """获取所有曲目别名"""
         self.total_alias_list = await get_music_alias_list()
 
+    def current_pool_song_ids(self) -> set[int]:
+        """Get the new-song pool for the current Chinese release.
+
+        Returns:
+            Song IDs in the latest plate catalog, or the prober's new songs
+            when the plate catalog is unavailable.
+        """
+        for plate, version in reversed(plate_to_dx_version.items()):
+            if version in current_dx_version_names and self.total_plate_id_list.get(plate):
+                return set(self.total_plate_id_list[plate])
+        return {int(song.id) for song in self.total_list if song.basic_info.is_new}
+
     async def get_plate_json(self) -> None:
         """Load public plate IDs, preserving cached IDs when the service is offline."""
         cache = data_dir / "music_plate.json"
@@ -429,16 +441,17 @@ class MaiMusic:
                 raise ValueError("Invalid plate catalog")
         except _FETCH_ERRORS:
             log.warning("Plate service unavailable; retaining cached plate IDs")
-            if cache.exists():
-                self.total_plate_id_list = await asyncio.to_thread(
-                    read_json, cache, dict
-                )
-            return
+            if not cache.exists():
+                return
+            payload = await asyncio.to_thread(read_json, cache, dict)
+        else:
+            try:
+                await writefile(cache, payload, protect_corrupt=False)
+            except OSError:
+                log.exception("Unable to save the fresh plate cache")
+        if '鏡' in payload:
+            payload.setdefault('镜', payload['鏡'])
         self.total_plate_id_list = payload
-        try:
-            await writefile(cache, payload, protect_corrupt=False)
-        except OSError:
-            log.exception("Unable to save the fresh plate cache")
 
     def guess(self):
         """初始化猜歌数据"""

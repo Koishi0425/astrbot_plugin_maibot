@@ -119,23 +119,31 @@ async def search_base_handler(event: AstrMessageEvent):
             ''').strip())
         return
     
-    page = 1
-    if len(args) == 1:
-        ds1, ds2 = args[0], args[0]
-    elif len(args) == 2:
-        if '.' in args[1]:
-            ds1, ds2 = args
-        else:
-            ds1, ds2 = args[0], args[0]
-            page = args[1]
-    else:
-        ds1, ds2, page = args
-    page = int(page)
-    result = song_level(float(ds1), float(ds2))
+    try:
+        if not all(re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", value) for value in args):
+            raise ValueError
+        ds1 = ds2 = float(args[0])
+        page = 1
+        if len(args) == 3 or (len(args) == 2 and float(args[1]) >= ds1):
+            ds2 = float(args[1])
+            if len(args) == 3:
+                page = int(args[2])
+        elif len(args) == 2:
+            page = int(args[1])
+        if ds1 > ds2 or page < 1:
+            raise ValueError
+    except ValueError:
+        yield event.plain_result("用法：定数查歌 <定数下限> [定数上限] [正整数页码]")
+        return
+    result = song_level(ds1, ds2)
     if not result:
         yield event.plain_result('没有找到这样的乐曲。')
         return
     
+    pages = (len(result) + SONGS_PER_PAGE - 1) // SONGS_PER_PAGE
+    if page > pages:
+        yield event.plain_result(f"查询结果共 {pages} 页，请重新输入页码。")
+        return
     search_result = ''
     for i, _result in enumerate(result):
         id, title, ds, diff = _result
@@ -143,7 +151,7 @@ async def search_base_handler(event: AstrMessageEvent):
             search_result += f'{f"「{id}」":<7}{f"「{diff}」":<11}{f"「{ds}」"} {title}\n'
     search_result += (
         f'第「{page}」页，'
-        f'共「{len(result) // SONGS_PER_PAGE + 1}」页。'
+        f'共「{pages}」页。'
         '请使用「id xxxxx」查询指定曲目。'
     )
     img = text_to_image(search_result)

@@ -9,12 +9,14 @@ import traceback
 import re
 from pathlib import Path
 
+from .libraries.maimaidx_best_query import BEST_COMMAND
 from . import Root, log, loga, ratingdir, platedir, plate_to_dx_version, platecn, data_dir, resource_dir, _BOTNAME
 from .libraries.maimai_best_50 import ScoreBaseImage
 from .libraries.maimaidx_api_data import MaiConfig, maiApi
 from .libraries.maimaidx_music import mai
 from .libraries.maimaidx_storage import read_json, write_json, preserve_corrupt
 from .command.mai_alias import sse_alias_server
+from .command.mai_base import MAI_WHAT_PATTERN, mai_what_handler
 import sys
 
 
@@ -639,13 +641,12 @@ class MaimaiDXPlugin(Star):
         async for result in mai_today_handler(event):
             yield result
 
-    @filter.regex(r'.*mai.*什么(.+)?')
+    @filter.regex(MAI_WHAT_PATTERN)
     async def mai_what(self, event: AstrMessageEvent):
         """mai什么"""
         group_id = event.message_obj.group_id
         if group_id and not self._is_group_enabled(str(group_id)):
             return
-        from .command.mai_base import mai_what_handler
         async for result in mai_what_handler(event):
             yield result
 
@@ -680,7 +681,7 @@ class MaimaiDXPlugin(Star):
             yield result
 
     # 成绩查询命令
-    @filter.regex(r'^(b50|B50)\s*(.*)$')
+    @filter.regex(BEST_COMMAND)
     async def best50(self, event: AstrMessageEvent):
         """b50/B50 命令"""
         # 检查群组是否启用
@@ -709,15 +710,6 @@ class MaimaiDXPlugin(Star):
             return
         from .command.mai_advanced import top_records_handler
         async for result in top_records_handler(event, "b40"):
-            yield result
-
-    @filter.regex(r'^(ap50|AP50)\s*(.*)$')
-    async def ap50(self, event: AstrMessageEvent):
-        """AP/AP+ 谱面 Rating 前 50。"""
-        if event.message_obj.group_id and not self._is_group_enabled(str(event.message_obj.group_id)):
-            return
-        from .command.mai_advanced import top_records_handler
-        async for result in top_records_handler(event, "ap50"):
             yield result
 
     @filter.regex(r'^(pk50|PK50)\s+(.+)$')
@@ -978,7 +970,7 @@ class MaimaiDXPlugin(Star):
         async for result in update_plate_handler(event, self.superusers):
             yield result
 
-    @filter.regex(r'^(?!更新)(.+?)定数表$')
+    @filter.regex(r'^(?!更新)(.+?)定数表(?:\s+(.+))?$')
     async def rating_table(self, event: AstrMessageEvent):
         """定数表命令"""
         group_id = event.message_obj.group_id
@@ -1008,7 +1000,7 @@ class MaimaiDXPlugin(Star):
         async for result in rise_score_handler(event):
             yield result
 
-    @filter.regex(r'^([真超檄橙暁晓桃櫻樱紫菫堇白雪輝辉舞霸熊華华爽煌星宙祭祝双宴镜彩])([極极将舞神者]舞?)进度\s?(.+)?$')
+    @filter.regex(r'^([真超檄橙暁晓桃櫻樱紫菫堇白雪輝辉舞霸熊華华爽煌星宙祭祝双宴镜鏡彩])([極极将舞神者]舞?)进度\s?(.+)?$')
     async def plate_process(self, event: AstrMessageEvent):
         """牌子进度命令"""
         group_id = event.message_obj.group_id
@@ -1044,7 +1036,7 @@ class MaimaiDXPlugin(Star):
         async for result in dan_table_handler(event):
             yield result
 
-    @filter.regex(r'^([0-9]+\.?[0-9]?\+?)分数列表\s?([0-9]+)?\s?(.+)?$')
+    @filter.regex(r'^(.+?)分数列表(?:\s*.*)?$')
     async def level_achievement_list(self, event: AstrMessageEvent):
         """分数列表命令"""
         group_id = event.message_obj.group_id

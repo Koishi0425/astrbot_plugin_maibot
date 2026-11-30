@@ -1,7 +1,9 @@
 import unittest
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
+from astrbot.core.star.filter.regex import RegexFilter
+from astrbot_plugin_maibot.command import mai_base
 from astrbot_plugin_maibot.libraries.maimaidx_alias_stream import iter_sse
 from astrbot_plugin_maibot.libraries.maimaidx_api_data import MaimaiAPI
 from astrbot_plugin_maibot.libraries.maimaidx_model import (
@@ -29,6 +31,75 @@ class UpstreamSyncTests(unittest.IsolatedAsyncioTestCase):
             "agree_votes": 1,
             "votes": 5,
         }
+
+    async def test_b50_post_and_chat_do_not_trigger_a_recommendation(self):
+        post = (
+            "您（#玩家）的b50数据为： ![img #2200px #4509px](https://qqbot.ugcimg.cn/example) "
+            "> 部分 QQ 版本点开大图会模糊 > 新功能收录在"
+            "[更新日志](https://mcmai.moev.cc/updates.html)，去看看你错过了什么～"
+        )
+        route = RegexFilter(mai_base.MAI_WHAT_PATTERN)
+        with (
+            patch.object(mai_base.mai, "total_list") as catalog,
+            patch.object(mai_base, "resolve_sender_qq_optional") as resolve,
+            patch.object(mai_base, "draw_music_info") as draw,
+        ):
+            for text in (
+                post,
+                post.replace(" > ", "\n> "),
+                "有人问今日mai打什么上分",
+                "mai什么 这个指令怎么用",
+                "mai什么\n> 查看更新日志",
+            ):
+                with self.subTest(text=text):
+                    event = SimpleNamespace(
+                        message_str=text, get_message_str=Mock(return_value=text)
+                    )
+                    self.assertFalse(route.filter(event, None))
+                    self.assertEqual(
+                        [r async for r in mai_base.mai_what_handler(event)], []
+                    )
+            catalog.random.assert_not_called()
+            resolve.assert_not_awaited()
+            draw.assert_not_awaited()
+
+    async def test_standalone_mai_what_keeps_random_and_rating_requests(self):
+        route = RegexFilter(mai_base.MAI_WHAT_PATTERN)
+        profile = SimpleNamespace(charts=SimpleNamespace(sd=[], dx=[]))
+        with (
+            patch.object(mai_base.mai, "total_list") as catalog,
+            patch.object(mai_base, "resolve_sender_qq_optional", return_value="123456"),
+            patch.object(
+                mai_base.maiApi, "query_user_b50", return_value=profile
+            ) as b50,
+            patch.object(mai_base, "draw_music_info", return_value="result") as draw,
+        ):
+            for text, personalized in (
+                ("mai什么", False),
+                (" MAI 玩什么歌？ ", False),
+                ("今日mai打什么上分", True),
+                ("mai什么加分", True),
+                ("今天mai玩什么歌能推分？", True),
+            ):
+                with self.subTest(text=text):
+                    b50.reset_mock()
+                    event = SimpleNamespace(
+                        message_str=text,
+                        get_message_str=Mock(return_value=text),
+                        chain_result=list,
+                    )
+                    self.assertTrue(route.filter(event, None))
+                    replies = [r async for r in mai_base.mai_what_handler(event)]
+                    self.assertEqual(len(replies), 1)
+                    draw.assert_awaited_with(
+                        catalog.random.return_value,
+                        "123456",
+                        profile if personalized else None,
+                    )
+                    if personalized:
+                        b50.assert_awaited_once_with(qqid="123456")
+                    else:
+                        b50.assert_not_awaited()
 
     def test_dx_stars_include_exact_thresholds(self):
         from astrbot_plugin_maibot.libraries.maimai_best_50 import dxScore

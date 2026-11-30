@@ -210,6 +210,7 @@ __marimo__/
 # Static resources
 static/*
 !static/echarts.min.js
+!static/dan_courses_cn_prism_plus.json
 !static/temp_pie.html
 
 # Local maimai resource packs are large and deployment-specific.

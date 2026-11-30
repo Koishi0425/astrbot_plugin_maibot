@@ -229,24 +229,41 @@ class MaimaiAPI:
         Returns:
             Records suitable for plate and completion-table queries.
         """
-        subject = self.oauth.subject(qqid=qqid, username=username)
-        result = await self._requestmai(
-            "POST", "/player/plate", subject=subject, json={"version": version or []}
+        if not version:
+            return []
+        user = await self.query_user_records(
+            qqid=qqid, username=username, version=",".join(version)
         )
-        return [PlayInfoDefault.model_validate(d) for d in result["verlist"]]
+        return [
+            PlayInfoDefault.model_validate({**record.model_dump(), "id": record.song_id})
+            for record in user.records or []
+        ]
 
-    async def query_user_records(self, *, qqid=None, username=None) -> UserInfoDev:
-        """Read the authorized player's complete record collection.
+    async def query_user_records(
+        self, *, qqid=None, username=None, song_id=None, level=None,
+        ds=None, fc=None, fs=None, version=None,
+    ) -> UserInfoDev:
+        """Read authorized records matching the supplied prober filters.
 
         Args:
-            qqid: QQ identifier of an authorized player.
-            username: Prober username of an authorized player.
+            qqid: Authorized QQ identifier.
+            username: Authorized prober username.
+            song_id: One song ID or comma-separated IDs.
+            level: Display level, including its optional plus.
+            ds: Chart constant.
+            fc: Comma-separated combo statuses.
+            fs: Comma-separated sync statuses.
+            version: Comma-separated release names.
 
         Returns:
-            Player information and all chart records.
+            Player information and matching chart records.
         """
         subject = self.oauth.subject(qqid=qqid, username=username)
-        result = await self._requestmai("GET", "/player/records", subject=subject)
+        filters = {"song_id": song_id, "level": level, "ds": ds, "fc": fc, "fs": fs, "version": version}
+        params = {key: str(value) for key, value in filters.items() if value is not None}
+        result = await self._requestmai(
+            "GET", "/player/records", subject=subject, **({"params": params} if params else {})
+        )
         return UserInfoDev.model_validate(result)
 
     async def query_user_record(
@@ -269,17 +286,17 @@ class MaimaiAPI:
         Raises:
             MusicNotPlayError: No requested song was played.
         """
-        subject = self.oauth.subject(qqid=qqid, username=username)
-        result = await self._requestmai(
-            "POST", "/player/record", subject=subject, json={"music_id": music_id}
-        )
-        if not result:
+        ids = music_id if isinstance(music_id, list) else [music_id]
+        if not ids:
             raise MusicNotPlayError
-        return [
-            PlayInfoDev.model_validate(d)
-            for records in result.values()
-            for d in records
-        ]
+        wanted = {int(value) for value in ids}
+        user = await self.query_user_records(
+            qqid=qqid, username=username, song_id=",".join(map(str, sorted(wanted)))
+        )
+        records = [record for record in user.records or [] if record.song_id in wanted]
+        if not records:
+            raise MusicNotPlayError
+        return records
 
     async def rating_ranking(self) -> List[UserRanking]:
         """

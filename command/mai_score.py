@@ -11,6 +11,7 @@ from astrbot.api.event import AstrMessageEvent
 from .. import log, is_reply_enabled
 from ..command.mai_base import convert_message_segment_to_chain
 from ..libraries.maimai_best_50 import generate
+from ..libraries.maimaidx_best_query import BEST_COMMAND, BestQuery
 from ..libraries.maimaidx_identity import extract_at_user_id, is_numeric_qq, resolve_at_qq, resolve_sender_qq
 from ..libraries.maimaidx_music import mai
 from ..libraries.maimaidx_music_info import draw_music_play_data
@@ -20,13 +21,24 @@ from ..libraries.maimaidx_scoreline import draw_scoreline
 
 async def best50_handler(event: AstrMessageEvent):
     """b50/B50 命令处理"""
-    # 检查数据是否加载
-    if not hasattr(mai, 'total_list') or not mai.total_list:
-        yield event.plain_result('歌曲数据未加载，请稍后再试或联系管理员')
+    message = re.sub(r"\[MSG_ID:[^\]]*\]", "", event.message_str).strip()
+    match = re.fullmatch(BEST_COMMAND, message)
+    if not match:
         return
-    
-    message_str = event.message_str.strip()
-    username = re.sub(r"[MSG_ID:[^\]]*]", "", message_str.replace("b50", "").replace("B50", "")).strip()
+    label = match["filters"] or ""
+    query = BestQuery.parse(label, mai.total_list) if label else None
+    if label and query is None:
+        return
+    if query:
+        query.count = int(match["count"])
+    username = (match["target"] or match["direct"] or "").strip()
+    if not label and username == "帮助":
+        yield event.plain_result(
+            "B50 随心查：把条件写在 50 或 40 前，可在末尾加 QQ 或水鱼用户名。\n"
+            "ap50 默认旧曲 35＋新曲 15。全50 全曲混排，ap全50 只取 AP/AP+。指定版本、谱面类型、新旧曲时自动混排；含new 强制分池。\n"
+            "例如：旧框mai-star紫50、14+ap全50、仅ss50、4星50、100.4999%50、拟合50。\n同一组条件也可接 分数列表、完成表、定数表。"
+        )
+        return
     qqid = None
 
     if extract_at_user_id(event):
@@ -46,13 +58,51 @@ async def best50_handler(event: AstrMessageEvent):
             return
         qqid = identity.qqid
 
-    result = await generate(qqid, username)
+    result = await generate(qqid, username, query=query)
     chain: List[Any] = convert_message_segment_to_chain(result)
     if is_reply_enabled():
         chain.insert(0, Comp.Reply(id=event.message_obj.message_id))
     yield event.chain_result(chain)
     
     
+def _resolve_song(query: str, *, scoreline: bool = False):
+    """Resolve a song or return a disambiguation message for the player.
+
+    Args:
+        query: Song ID, title, alias or title fragment.
+        scoreline: Accept the scoreline command's ID prefix and longer shortlist.
+
+    Returns:
+        The matching song and an empty message, or None and a reply.
+    """
+    name = query.casefold()
+    song_id = name[2:].strip() if scoreline and name.startswith("id") else name
+    song = mai.total_list.by_id(song_id) if song_id.isdecimal() else None
+    if song:
+        return song, ""
+    exact = [song for song in mai.total_list if song.title.casefold() == name]
+    aliases = getattr(mai, "total_alias_list", None)
+    if exact:
+        matches = exact
+    elif aliases and (hits := aliases.by_alias(name)):
+        ids = {str(hit.SongID) for hit in hits}
+        matches = [song for song in mai.total_list if song.id in ids]
+    else:
+        matches = [song for song in mai.total_list if name in song.title.casefold()]
+        if not scoreline and len(matches) > 5:
+            return None, "相似曲目超过 5 首，请输入更完整的曲名。"
+    if len(matches) == 1:
+        return matches[0], ""
+    if matches:
+        listing = sorted(matches, key=lambda song: int(song.id))
+        if scoreline:
+            listing = listing[:8]
+        return None, "找到多首曲目，请用 ID 查询：\n" + "\n".join(
+            f"{song.id}：{song.title}" for song in listing
+        )
+    return None, f"未找到曲目：{query}"
+
+
 async def minfo_handler(event: AstrMessageEvent):
     """minfo/info 命令处理"""
     # 检查数据是否加载
@@ -84,27 +134,11 @@ async def minfo_handler(event: AstrMessageEvent):
         yield event.plain_result('请输入曲目id或曲名')
         return
 
-    if mai.total_list.by_id(args):
-        songs = args
-    elif by_t := mai.total_list.by_title(args):
-        songs = by_t.id
-    else:
-        if not hasattr(mai, 'total_alias_list') or not mai.total_alias_list:
-            yield event.plain_result('别名数据未加载，请稍后再试或联系管理员')
-            return
-        alias = mai.total_alias_list.by_alias(args)
-        if not alias:
-            yield event.plain_result('未找到曲目')
-            return
-        elif len(alias) != 1:
-            msg = f'找到相同别名的曲目，请使用以下ID查询：\n'
-            for songs in alias:
-                msg += f'{songs.SongID}：{songs.Name}\n'
-            yield event.plain_result(msg.strip())
-            return
-        else:
-            songs = str(alias[0].SongID)
-    pic = await draw_music_play_data(qqid=qqid, music_id=songs, username=username)
+    music, error = _resolve_song(args)
+    if error:
+        yield event.plain_result(error)
+        return
+    pic = await draw_music_play_data(qqid=qqid, music_id=music.id, username=username)
     chain = convert_message_segment_to_chain(pic)
     if is_reply_enabled():
         chain.insert(0, Comp.Reply(id=event.message_obj.message_id))
@@ -140,28 +174,10 @@ async def ginfo_handler(event: AstrMessageEvent):
     else:
         level_index = 3
     
-    if mai.total_list.by_id(args):
-        id = args
-    elif by_t := mai.total_list.by_title(args):
-        id = by_t.id
-    else:
-        if not hasattr(mai, 'total_alias_list') or not mai.total_alias_list:
-            yield event.plain_result('别名数据未加载，请稍后再试或联系管理员')
-            return
-        alias = mai.total_alias_list.by_alias(args)
-        if not alias:
-            yield event.plain_result('未找到曲目')
-            return
-        elif len(alias) != 1:
-            msg = f'找到相同别名的曲目，请使用以下ID查询：\n'
-            for songs in alias:
-                msg += f'{songs.SongID}：{songs.Name}\n'
-            yield event.plain_result(msg.strip())
-            return
-        else:
-            id = str(alias[0].SongID)
-
-    music = mai.total_list.by_id(id)
+    music, error = _resolve_song(args)
+    if error:
+        yield event.plain_result(error)
+        return
     if not music.stats:
         yield event.plain_result('该乐曲还没有统计信息')
         return
@@ -219,30 +235,9 @@ async def score_handler(event: AstrMessageEvent):
         yield event.plain_result('请输入歌曲名、别名或 ID')
         return
 
-    music = None
-    normalized_id = query[2:].strip() if query.lower().startswith('id') else query
-    if normalized_id.isdigit():
-        music = mai.total_list.by_id(normalized_id)
-    if not music:
-        music = mai.total_list.by_title(query)
-    if not music and getattr(mai, 'total_alias_list', None):
-        aliases = mai.total_alias_list.by_alias(query.lower())
-        if aliases:
-            if len(aliases) > 1:
-                choices = '、'.join(f'{item.SongID}:{item.Name}' for item in aliases[:8])
-                yield event.plain_result(f'该别名对应多首歌曲，请改用 ID：{choices}')
-                return
-            music = mai.total_list.by_id(str(aliases[0].SongID))
-    if not music:
-        matches = mai.total_list.filter(title_search=query)
-        if len(matches) == 1:
-            music = matches[0]
-        elif len(matches) > 1:
-            choices = '、'.join(f'{item.id}:{item.title}' for item in matches[:8])
-            yield event.plain_result(f'找到多首相似歌曲，请改用 ID：{choices}')
-            return
-    if not music:
-        yield event.plain_result(f'未找到歌曲：{query}')
+    music, error = _resolve_song(query, scoreline=True)
+    if error:
+        yield event.plain_result(error)
         return
     if level_index >= len(music.ds):
         yield event.plain_result(f'《{music.title}》没有该难度谱面')

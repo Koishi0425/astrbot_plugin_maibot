@@ -17,6 +17,13 @@ from ..libraries.maimaidx_player_score import rating_ranking_data
 from ..libraries.tool import qqhash
 
 
+MAI_WHAT_PATTERN = (
+    r"(?i)\A(?:(?:今日|今天)[ \t]*)?mai(?:mai)?(?:[ \t]*dx)?[ \t]*"
+    r"(?:打|玩)?[ \t]*什么(?:歌|曲子|谱面)?"
+    r"(?:[ \t]*(?:能|可以)?(?P<goal>推分|上分|加分))?(?:呢|好)?[ \t]*[?？]?\Z"
+)
+
+
 def extract_at_qqid(event: AstrMessageEvent):
     """
     从消息中提取 @ 的 QQ ID
@@ -174,42 +181,41 @@ async def mai_today_handler(event: AstrMessageEvent):
 
 async def mai_what_handler(event: AstrMessageEvent):
     """mai什么"""
+    match = re.fullmatch(MAI_WHAT_PATTERN, event.message_str.strip())
+    if not match:
+        return
+
     # 检查数据是否加载
     if not hasattr(mai, 'total_list') or not mai.total_list:
         yield event.plain_result('歌曲数据未加载，请稍后再试或联系管理员')
         return
     
-    message_str = event.message_str
-    match = re.search(r'.*mai.*什么(.+)?', message_str, re.IGNORECASE)
-    
     music = mai.total_list.random()
     user = None
     qqid = await resolve_sender_qq_optional(event)
-    if match and match.group(1):
-        point = match.group(1)
-        if qqid and ('推分' in point or '上分' in point or '加分' in point):
-            try:
-                user = await maiApi.query_user_b50(qqid=qqid)
-                r = random.randint(0, 1)
-                _ra = 0
-                ignore = []
-                if r == 0:
-                    if sd := user.charts.sd:
-                        ignore = [m.song_id for m in sd if m.achievements < 100.5]
-                        _ra = sd[-1].ra
-                else:
-                    if dx := user.charts.dx:
-                        ignore = [m.song_id for m in dx if m.achievements < 100.5]
-                        _ra = dx[-1].ra
-                if _ra != 0:
-                    ds = round(_ra / 22.4, 1)
-                    musiclist = mai.total_list.filter(ds=(ds, ds + 1))
-                    for _m in musiclist:
-                        if int(_m.id) in ignore:
-                            musiclist.remove(_m)
-                    music = musiclist.random()
-            except (UserNotFoundError, UserDisabledQueryError):
-                pass
+    if qqid and match["goal"]:
+        try:
+            user = await maiApi.query_user_b50(qqid=qqid)
+            r = random.randint(0, 1)
+            _ra = 0
+            ignore = []
+            if r == 0:
+                if sd := user.charts.sd:
+                    ignore = [m.song_id for m in sd if m.achievements < 100.5]
+                    _ra = sd[-1].ra
+            else:
+                if dx := user.charts.dx:
+                    ignore = [m.song_id for m in dx if m.achievements < 100.5]
+                    _ra = dx[-1].ra
+            if _ra != 0:
+                ds = round(_ra / 22.4, 1)
+                musiclist = mai.total_list.filter(ds=(ds, ds + 1))
+                for _m in musiclist:
+                    if int(_m.id) in ignore:
+                        musiclist.remove(_m)
+                music = musiclist.random()
+        except (UserNotFoundError, UserDisabledQueryError):
+            pass
     
     result = await draw_music_info(music, qqid, user)
     # 将 MessageSegment 转换为 MessageChain
