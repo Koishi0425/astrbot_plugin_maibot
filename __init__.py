@@ -71,7 +71,7 @@ class MessageSegment:
     def __repr__(self):
         return self.__str__()
 
-public_addr = 'https://www.yuzuchan.moe/vote'
+public_addr = 'https://www.yuzuchan.moe/maimaidx/aliases'
 
 
 # echartsjs
@@ -283,6 +283,7 @@ version_map = {
     '彩': ([plate_to_dx_version['彩']], '彩')
 }
 platecn = {
+    '鏡': '镜',
     '晓': '暁',
     '樱': '櫻',
     '堇': '菫',

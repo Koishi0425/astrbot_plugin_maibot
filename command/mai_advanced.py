@@ -12,7 +12,7 @@ from .. import (
 )
 from ..libraries.image import image_to_base64, text_to_image
 from ..libraries.maimaidx_advanced import (
-    chart_distribution, course_catalog, field, is_ap,
+    chart_distribution, course_catalog, field,
     record_level_index, record_song_id, sorted_records,
 )
 from ..libraries.maimaidx_api_data import maiApi
@@ -111,12 +111,8 @@ async def top_records_handler(event: AstrMessageEvent, mode: str):
     except Exception as exc:
         yield event.plain_result(str(exc))
         return
-    if mode.lower() == "ap50":
-        selected = sorted_records(records, limit=50, predicate=is_ap)
-        title = "AP50（按单谱 Rating 排序）"
-    else:
-        selected = sorted_records(records, limit=40)
-        title = "B40（全谱面 Rating 前 40）"
+    selected = sorted_records(records, limit=40)
+    title = "B40（全谱面 Rating 前 40）"
     if not selected:
         yield event.plain_result("没有可用于生成该列表的成绩")
         return

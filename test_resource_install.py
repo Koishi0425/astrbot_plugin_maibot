@@ -90,6 +90,37 @@ class ResourceInstallerTests(unittest.TestCase):
         self.assertEqual(result.copied_files, 10)
         self.assertFalse((resource.resource_dir / "mai/pic/prism_plus").exists())
 
+    def test_cover_and_plate_update_preserves_full_resources_and_user_cover(self):
+        full = self.source / "Z full/static"
+        for name in ("b50.png", "title.png", "title_lengthen.png"):
+            path = full / "mai/pic/prism_plus" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"theme")
+        for tree, files in [
+            (full, {"mai/cover/2025.png": b"old"}),
+            (self.source / "A update/static", {"mai/cover/2025.png": b"new",
+             "mai/plate_version/鏡将.png": b"plate", "mai/cover/sample.png": b"skip",
+             "config.json": b"skip"}),
+        ]:
+            for relative, value in files.items():
+                path = tree / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(value)
+        custom = resource.resource_dir / "mai/cover/12025.png"
+        custom.parent.mkdir(parents=True)
+        custom.write_bytes(b"manual")
+        candidates = resource._find_local_candidates(self.source)
+        self.assertEqual([p.name for p in candidates], ["Z full", "A update"])
+        result = resource.ResourceInstallResult()
+        for candidate in candidates:
+            resource._install_resource_dir(candidate, result)
+        self.assertEqual(result.copied_files, 6)
+        self.assertEqual(custom.read_bytes(), b"manual")
+        self.assertEqual(custom.with_name("2025.png").read_bytes(), b"new")
+        self.assertTrue((resource.plate_versiondir / "鏡将.png").is_file())
+        self.assertFalse(custom.with_name("sample.png").exists())
+        self.assertFalse((resource.resource_dir / "config.json").exists())
+
     def test_unsupported_full_tree_does_not_silently_install_just_digits(self):
         pic = self.source / "old/static/mai/pic"
         pic.mkdir(parents=True)

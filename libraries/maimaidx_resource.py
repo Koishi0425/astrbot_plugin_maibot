@@ -251,6 +251,25 @@ def _copy_rating_digit_update(source_dir: Path, result: ResourceInstallResult) -
         raise ResourceInstallError("资源包结构不匹配：增量包中未找到 rating 数字素材")
 
 
+def _overlay_files(source_static: Path) -> List[Path]:
+    """Identify a cover/nameplate update by its asset layout.
+
+    Args:
+        source_static: Package's extracted static directory.
+
+    Returns:
+        Installable PNGs, or an empty list for other layouts.
+    """
+    mai = source_static / "mai"
+    if not mai.is_dir() or (source_static / "font").exists():
+        return []
+    if any(p.is_dir() and p.name not in {"cover", "plate_version"} for p in mai.iterdir()):
+        return []
+    return [p for p in (mai / "cover").glob("*.png") if p.is_file() and p.stem.isdecimal()] + [
+        p for p in (mai / "plate_version").glob("*.png") if p.is_file()
+    ]
+
+
 def _install_resource_dir(source: Path, result: ResourceInstallResult) -> None:
     """Install a complete resource tree before considering a digit-only update.
 
@@ -270,9 +289,14 @@ def _install_resource_dir(source: Path, result: ResourceInstallResult) -> None:
             _copy_rating_digit_update(rating_update, result)
             return
         raise
-    if not _is_supported_full_static(source_static):
+    if _is_supported_full_static(source_static):
+        _copy_full_static(source_static, result)
+        return
+    files = _overlay_files(source_static)
+    if not files:
         raise ResourceInstallError("资源结构不匹配：缺少新版 prism_plus 主题素材")
-    _copy_full_static(source_static, result)
+    for src in files:
+        _copy_file(src, resource_dir / src.relative_to(source_static), result)
 
 
 def _extract_7z(archive_path: Path, extract_dir: Path) -> None:
@@ -294,7 +318,16 @@ def _install_archive(archive_path: Path, result: ResourceInstallResult) -> None:
 
 
 def _looks_like_update(path: Path) -> bool:
-    return "update" in path.name.lower() or _find_rating_digit_update(path) is not None
+    if path.is_file():
+        with py7zr.SevenZipFile(path, mode="r") as archive:
+            return not any(
+                name.replace(chr(92), "/").endswith("mai/pic/prism_plus/b50.png")
+                for name in archive.getnames()
+            )
+    try:
+        return not _is_supported_full_static(_find_static_source(path))
+    except ResourceInstallError:
+        return True
 
 
 def _deduplicate_candidates(candidates: List[Path]) -> List[Path]:
@@ -340,7 +373,7 @@ def _find_local_candidates(path: Path) -> List[Path]:
         else:
             try:
                 source_static = _find_static_source(candidate)
-                if _is_supported_full_static(source_static):
+                if _is_supported_full_static(source_static) or _overlay_files(source_static):
                     valid_candidates.append(candidate)
                     continue
             except ResourceInstallError:
@@ -418,7 +451,7 @@ async def install_maimai_resources(
     resolved_local = _resolve_local_path(local_path)
 
     if resolved_local and resolved_local.exists():
-        candidates = _find_local_candidates(resolved_local)
+        candidates = await asyncio.to_thread(_find_local_candidates, resolved_local)
         if not candidates:
             raise ResourceInstallError(
                 f"本地资源不可用：{_display_path(resolved_local)} 中未找到可识别的资源包"

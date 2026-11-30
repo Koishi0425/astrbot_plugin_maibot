@@ -6,10 +6,12 @@ from typing import Optional, Tuple, Union, overload
 from PIL import Image, ImageDraw
 
 from .. import *
-from .image import DrawText, image_to_base64, music_picture
+from .image import DrawText, image_to_base64, music_picture, plate_picture
 from .maimaidx_api_data import maiApi
 from .maimaidx_error import *
-from .maimaidx_model import ChartInfo, PlayInfoDefault, PlayInfoDev, UserInfo
+from .maimaidx_model import ChartInfo, Data, PlayInfoDefault, PlayInfoDev, UserInfo
+from .maimaidx_oauth import OAuthError
+from .maimaidx_best_query import BestQuery
 from .maimaidx_music import mai
 from .maimaidx_resource import format_missing_resource_error
 
@@ -145,7 +147,7 @@ class ScoreBaseImage:
         
         # y为第一排纵向坐标，dy为各行间距
         dy = 114
-        if data and type(data[0]) == ChartInfo:
+        if isinstance(self, DrawBest):
             y = 235 if best else 1085
         else:
             y = height
@@ -207,7 +209,10 @@ class ScoreBaseImage:
 
 class DrawBest(ScoreBaseImage):
 
-    def __init__(self, UserInfo: UserInfo, qqid: Optional[Union[int, str]] = None) -> None:
+    def __init__(self, UserInfo: UserInfo, qqid: Optional[Union[int, str]] = None, *, filter_label: str = "", count: int = 50, mixed_records: Optional[list[ChartInfo]] = None) -> None:
+        self.filter_label = filter_label
+        self.count = count
+        self.mixed_records = mixed_records
         super().__init__(Image.open(themepicdir / 'b50.png').convert('RGBA'))
         self.userName = UserInfo.nickname
         self.plate = UserInfo.plate
@@ -271,11 +276,7 @@ class DrawBest(ScoreBaseImage):
         rating = Image.open(shougoudir / 'UI_CMN_Shougou_Rainbow.png').resize((270, 27))
 
         self._im.alpha_composite(logo, (14, 60))
-        if self.plate:
-            plate_path = plate_versiondir / f'{self.plate}.png'
-            plate = Image.open(plate_path).resize((800, 130))
-        else:
-            plate = Image.open(maimaidir / 'UI_Plate_550101.png').resize((800, 130))
+        plate = Image.open(plate_picture(self.plate)).resize((800, 130))
         self._im.alpha_composite(plate, (300, 60))
         icon = Image.open(maimaidir / 'UI_Icon_509506.png').resize((120, 120))
         self._im.alpha_composite(icon, (305, 65))
@@ -298,9 +299,14 @@ class DrawBest(ScoreBaseImage):
 
         self._sy.draw(445, 135, 25, self.userName, (0, 0, 0, 255), 'lm')
         sdrating, dxrating = sum([_.ra for _ in self.sdBest]), sum([_.ra for _ in self.dxBest])
+        summary = f'B{self.count - 15}: {sdrating} + B15: {dxrating} = {self.Rating}'
+        if self.mixed_records is not None:
+            summary = f'TOP {len(self.mixed_records)} = {self.Rating}'
+        if self.filter_label:
+            self._sy.draw(700, 212, 24, f'{self.filter_label}{self.count}', self.text_color, 'mm', 2, (255, 255, 255, 255))
         self._tb.draw(
             570, 172, 17, 
-            f'B35: {sdrating} + B15: {dxrating} = {self.Rating}', 
+            summary,
             (0, 0, 0, 255), 'mm', 3, (255, 255, 255, 255)
         )
         self._sy.draw(
@@ -309,8 +315,11 @@ class DrawBest(ScoreBaseImage):
             self.text_color, 'mm', 5, (255, 255, 255, 255)
         )
 
-        self.whiledraw(self.sdBest, True)
-        self.whiledraw(self.dxBest, False)
+        if self.mixed_records is None:
+            self.whiledraw(self.sdBest, True)
+            self.whiledraw(self.dxBest, False)
+        else:
+            self.whiledraw(self.mixed_records, True)
 
         return self._im
 
@@ -467,25 +476,40 @@ def computeRa(
     return data
 
 
-async def generate(qqid: Optional[int] = None, username: Optional[str] = None) -> Union[MessageSegment, str]:
-    """
-    生成b50
-    
-    Params:
-        `qqid`: QQ号
-        `username`: 用户名
-        `icon`: 头像
+async def generate(qqid: Optional[int] = None, username: Optional[str] = None, *, query: Optional[BestQuery] = None) -> Union[MessageSegment, str]:
+    """Render the public B50 or a filtered set of authorized scores.
+
+    Args:
+        qqid: QQ number of the player.
+        username: Prober username, taking precedence over QQ.
+        query: Optional chart filters and ranking mode.
+
     Returns:
-        `Union[MessageSegment, str]`
+        A score image or a player-facing error message.
     """
     try:
         if username:
             qqid = None
-        userinfo = await maiApi.query_user_b50(qqid=qqid, username=username)
-        draw_best = DrawBest(userinfo, qqid)
+        mixed = None
+        if query is not None:
+            profile = await maiApi.query_user_records(qqid=qqid, username=username, **query.api_filters())
+            try:
+                old, new, mixed = query.select(profile.records or [], mai)
+            except ValueError as error:
+                return str(error)
+            if not (old or new or mixed):
+                return f"没有符合「{query.label}」的已游玩成绩"
+            userinfo = UserInfo(
+                **profile.model_dump(exclude={"records", "rating"}),
+                rating=sum(r.ra for r in (mixed if mixed is not None else old + new)),
+                charts=Data(sd=old, dx=new),
+            )
+        else:
+            userinfo = await maiApi.query_user_b50(qqid=qqid, username=username)
+        draw_best = DrawBest(userinfo, qqid, filter_label=query.label if query else "", count=query.count if query else 50, mixed_records=mixed)
 
         msg = MessageSegment.image(image_to_base64(await draw_best.draw()))
-    except (UserNotFoundError, UserNotExistsError, UserDisabledQueryError) as e:
+    except (UserNotFoundError, UserNotExistsError, UserDisabledQueryError, OAuthError) as e:
         msg = str(e)
     except FileNotFoundError as e:
         log.error(traceback.format_exc())

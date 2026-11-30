@@ -5,7 +5,7 @@ import astrbot.api.message_components as Comp
 
 from astrbot.api.event import AstrMessageEvent
 
-from .. import comboRank, combo_rank, levelList, log, platecn, scoreRank, syncRank, is_reply_enabled
+from .. import comboRank, diffs, levelList, log, platecn, scoreRank, syncRank, is_reply_enabled
 from ..command.mai_base import convert_message_segment_to_chain
 from ..libraries.maimaidx_identity import extract_at_user_id, is_numeric_qq, resolve_at_qq, resolve_sender_qq
 from ..libraries.maimaidx_music_info import (
@@ -19,6 +19,8 @@ from ..libraries.maimaidx_player_score import (
     player_plate_data,
     rise_score_data,
 )
+from ..libraries.maimaidx_oauth import OAuthError
+from ..libraries.maimaidx_resource import format_missing_resource_error
 from ..libraries.maimaidx_update_table import update_plate_table, update_rating_table
 
 
@@ -52,13 +54,86 @@ async def _resolve_query_qq(event: AstrMessageEvent):
     return await resolve_sender_qq(event)
 
 
+async def combo_table_handler(event: AstrMessageEvent, suffix: str):
+    """Render a page of matching scores, chart constants or completion status.
+
+    Args:
+        event: Incoming AstrBot event with player and optional page.
+        suffix: Selected table command.
+    """
+    from .mai_advanced import _chain, _identity, _message
+    from ..libraries.maimaidx_api_data import maiApi
+    from ..libraries.maimaidx_best_query import BestQuery
+    from ..libraries.maimaidx_music import mai
+
+    label, _, args = event.message_str.strip().partition(suffix)
+    query = BestQuery.parse(label.strip(), mai.total_list)
+    if not query:
+        yield event.plain_result("无法识别组合条件，请发送 b50 帮助 查看写法。")
+        return
+    page = 1
+    targets = []
+    for part in args.split():
+        if re.fullmatch(r"p[0-9]+|[0-9]{1,4}", part, re.I):
+            page = int(part.lower().removeprefix("p"))
+        else:
+            targets.append(part)
+    try:
+        matched = {}
+        if suffix != "定数表":
+            qq, username, error = await _identity(event, " ".join(targets))
+            if error:
+                yield event.plain_result(error)
+                return
+            filters = query.api_filters()
+            profile = await maiApi.query_user_records(qqid=qq, username=username, **filters)
+            played, _ = query.matching(profile.records or [], mai)
+            matched = {(r.song_id, r.level_index): r for r in played}
+        if suffix == "分数列表":
+            rows = played
+            header = f"共 {len(rows)} 条成绩"
+        else:
+            rows, _ = query.matching(None, mai)
+            header = f"共 {len(rows)} 张谱面"
+            if suffix == "完成表":
+                count = sum((r.song_id, r.level_index) in matched for r in rows)
+                header = f"达标 {count}/{len(rows)}"
+        if not rows:
+            yield event.plain_result(f"没有符合「{label}」的谱面或成绩。")
+            return
+        pages = (len(rows) + 29) // 30
+        if not 1 <= page <= pages:
+            yield event.plain_result(f"请指定 1 至 {pages} 页。")
+            return
+        lines = [f"{label}{suffix}  {header}  第 {page}/{pages} 页"]
+        for row in rows[(page-1)*30:page*30]:
+            key = row.song_id, row.level_index
+            diff = "宴" if row.song_id >= 100000 else diffs[row.level_index]
+            text = f"[{row.song_id}] {row.title}  {diff} {row.ds:g}"
+            if suffix == "分数列表":
+                text += f"  {row.achievements:.4f}%  RA {row.ra}"
+            elif suffix == "完成表":
+                text += f"  {matched[key].achievements:.4f}% ✓" if key in matched else "  —"
+            lines.append(text)
+        yield event.chain_result(_chain(event, _message("\n".join(lines))))
+    except (OAuthError, ValueError) as exc:
+        yield event.plain_result(str(exc))
+    except FileNotFoundError as exc:
+        yield event.plain_result(format_missing_resource_error(exc))
+
+
 async def rating_table_handler(event: AstrMessageEvent):
     """定数表命令处理"""
     from .. import ratingdir
     
     message_str = event.message_str.strip()
     # 移除后缀
-    args = message_str.replace('定数表', '').strip()
+    args, _, target = message_str.partition("定数表")
+    args = args.strip()
+    if args not in levelList or target.strip():
+        async for result in combo_table_handler(event, "定数表"):
+            yield result
+        return
     
     if args in levelList[:6]:
         yield event.plain_result('只支持查询lv7-15的定数表')
@@ -82,9 +157,13 @@ async def table_pfm_handler(event: AstrMessageEvent):
     args = args.strip()
     target = target.strip()
 
-    rating = re.search(r'^([0-9]+\+?)(app|fcp|ap|fc)?', args, re.IGNORECASE)
-    plate = re.search(r'^([真超檄橙暁晓桃櫻樱紫菫堇白雪輝辉熊華华爽煌舞霸宙星祭祝双宴镜彩])([極极将舞神者]舞?)$', args)
+    rating = re.fullmatch(r'([0-9]+\+?)\s*((?:ap|fc|fs|fdx)(?:\+|p)?|s{1,3}\+?)?', args, re.I)
+    plate = re.search(r'^([真超檄橙暁晓桃櫻樱紫菫堇白雪輝辉熊華华爽煌舞霸宙星祭祝双宴镜鏡彩])([極极将舞神者]舞?)$', args)
 
+    if not rating and not plate:
+        async for result in combo_table_handler(event, "完成表"):
+            yield result
+        return
     username = None
     qqid = None
     if extract_at_user_id(event):
@@ -108,7 +187,7 @@ async def table_pfm_handler(event: AstrMessageEvent):
     if rating:
         ra = rating.group(1)
         plan = rating.group(2)
-        if args in levelList[:5]:
+        if ra in levelList[:5]:
             yield event.plain_result('只支持查询lv6-15的完成表')
             return
         elif ra in levelList[5:]:
@@ -116,7 +195,7 @@ async def table_pfm_handler(event: AstrMessageEvent):
                 qqid=qqid,
                 username=username,
                 rating=ra,
-                isfc=True if plan and plan.lower() in combo_rank else False,
+                goal=(plan or "").lower(),
             )
             chain = convert_message_segment_to_chain(pic)
             if is_reply_enabled():
@@ -190,7 +269,7 @@ async def plate_process_handler(event: AstrMessageEvent):
     message_str = event.message_str.strip()
 
     # 匹配正则表达式
-    match = re.match(r'^([真超檄橙暁晓桃櫻樱紫菫堇白雪輝辉舞霸熊華华爽煌星宙祭祝双宴镜彩])([極极将舞神者]舞?)进度\s?(.+)?', message_str)
+    match = re.match(r'^([真超檄橙暁晓桃櫻樱紫菫堇白雪輝辉舞霸熊華华爽煌星宙祭祝双宴镜鏡彩])([極极将舞神者]舞?)进度\s?(.+)?', message_str)
     if not match:
         return  # 不匹配则不处理
     
@@ -289,8 +368,10 @@ async def level_achievement_list_handler(event: AstrMessageEvent):
     # 匹配正则表达式
     match = re.match(r'^([0-9]+\.?[0-9]?\+?)分数列表\s?([0-9]+)?\s?(.+)?', message_str)
     if not match:
-        return  # 不匹配则不处理
-    
+        async for result in combo_table_handler(event, "分数列表"):
+            yield result
+        return
+
     username = ''
     rating = match.group(1)
     page = match.group(2)
